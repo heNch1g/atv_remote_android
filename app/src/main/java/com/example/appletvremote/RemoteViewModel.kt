@@ -15,6 +15,7 @@ import com.example.appletvremote.protocol.companion.AppleTvRemote
 import com.example.appletvremote.protocol.companion.Button
 import com.example.appletvremote.protocol.companion.CompanionClient
 import com.example.appletvremote.protocol.companion.MediaCapabilities
+import com.example.appletvremote.protocol.companion.RtiSession
 import com.example.appletvremote.protocol.companion.TouchPhase
 import com.example.appletvremote.protocol.discovery.AppleTvDevice
 import com.example.appletvremote.protocol.hap.Credentials
@@ -178,6 +179,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val touchQueue = Channel<TouchSample>(capacity = Channel.UNLIMITED)
 
     /**
+     * Live typing edits, in order. A text field can produce many small changes
+     * per second; a single worker keeps them ordered and off the UI thread,
+     * the same way [touchQueue] keeps a swipe path coherent.
+     */
+    private val textQueue = Channel<QueuedTextEdit>(capacity = Channel.UNLIMITED)
+
+    /** The RTI session of the field the TV currently has focused. */
+    @Volatile
+    private var textSession: RtiSession? = null
+
+    /**
      * Bumped on every connection. A late disconnect callback from a replaced
      * remote must not mark the new connection as dead.
      */
@@ -224,6 +236,22 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 val r = remote ?: continue
                 runCatching { r.touch(sample.x, sample.y, sample.phase) }
                     .onFailure { if (sample.phase == TouchPhase.RELEASE) reportFailure(it) }
+            }
+        }
+
+        netScope.launch {
+            for (queued in textQueue) {
+                val r = remote ?: continue
+                val session = textSession ?: continue
+                // A field that lost focus in the meantime must not receive
+                // queued edits meant for the previous one.
+                if (!session.sessionUuid.contentEquals(queued.session.sessionUuid)) continue
+                runCatching {
+                    when (val edit = queued.edit) {
+                        is TextEdit.Insert -> r.typeText(session, edit.text)
+                        is TextEdit.Replace -> r.replaceText(session, edit.text)
+                    }
+                }
             }
         }
 
@@ -559,10 +587,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun establish(device: AppleTvDevice, credentials: Credentials): AppleTvRemote {
         val generation = ++connectionGeneration
         remote?.let { runCatching { it.close() } }
+        textSession = null
 
         val r = AppleTvRemote(device.address, device.port, credentials, netScope, deviceName)
         r.onDisconnect = {
             if (generation == connectionGeneration) {
+                textSession = null
                 _state.update {
                     it.copy(
                         connected = false,
@@ -574,17 +604,27 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         // Mirror the first-party remote: when the Apple TV focuses a text
-        // field, present the text panel; dismiss it when focus goes away.
+        // field, present the text panel; dismiss it when focus goes away. The
+        // panel's field mirrors the TV's text, so typing edits the TV live.
         r.onTextFocus = { session ->
             if (generation == connectionGeneration) {
-                _state.update {
-                    if (session != null) {
+                if (session != null) {
+                    // A new field starts from its own text; a repeat event for
+                    // the same field must not wipe what is being typed.
+                    val newField = textSession?.sessionUuid
+                        ?.contentEquals(session.sessionUuid) != true
+                    textSession = session
+                    _state.update {
                         it.copy(
                             textFieldFocused = true,
                             fieldText = session.textBeforeCursor,
                             textPanelOpen = true,
+                            textDraft = if (newField) session.textBeforeCursor else it.textDraft,
                         )
-                    } else {
+                    }
+                } else {
+                    textSession = null
+                    _state.update {
                         it.copy(
                             textFieldFocused = false,
                             fieldText = null,
@@ -672,6 +712,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         connectionGeneration++
         currentDevice = null
+        textSession = null
         netScope.launch {
             runCatching { remote?.close() }
             runCatching { ap2?.close() }
@@ -1193,11 +1234,41 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------- text input
 
-    fun setTextDraft(value: String) = _state.update { it.copy(textDraft = value) }
+    /**
+     * Mirror the TV field and send the edit live.
+     *
+     * The panel shows the device's own text, so a character typed here is the
+     * matching change on the TV: an append is one insertion, while backspace,
+     * a replacement by typing or a paste is a clear-and-retype of the field.
+     * This is what makes the keyboard feel like the iOS remote instead of a
+     * draft that is shipped only when Send is pressed.
+     */
+    fun setTextDraft(value: String) {
+        val before = _state.value.textDraft
+        if (before == value) return
+        val live = textSession != null
+        // Keep the mirror in step immediately; the network worker follows.
+        _state.update {
+            it.copy(textDraft = value, fieldText = if (live) value else it.fieldText)
+        }
+        if (!live) return
+        TextEdit.between(before, value)?.let(::enqueueText)
+    }
+
+    private fun enqueueText(edit: TextEdit) {
+        val session = textSession ?: return
+        textQueue.trySend(QueuedTextEdit(session, edit))
+    }
 
     fun toggleTextPanel() {
         val opening = !_state.value.textPanelOpen
-        _state.update { it.copy(textPanelOpen = opening) }
+        _state.update {
+            it.copy(
+                textPanelOpen = opening,
+                // Opening the panel shows the field as it stands on the TV.
+                textDraft = if (opening) it.fieldText ?: it.textDraft else it.textDraft,
+            )
+        }
         if (opening) refreshTextField()
     }
 
@@ -1207,24 +1278,45 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshTextField() {
         netScope.launch {
             val session = runCatching { withRemote { it.textInputSession() } }.getOrNull()
+            textSession = session
             _state.update {
                 if (session == null) {
                     it.copy(textFieldFocused = false, fieldText = null)
                 } else {
-                    it.copy(textFieldFocused = true, fieldText = session.textBeforeCursor)
+                    it.copy(
+                        textFieldFocused = true,
+                        fieldText = session.textBeforeCursor,
+                        // Do not undo characters typed while the session was
+                        // being refreshed.
+                        textDraft = if (it.textDraft.isEmpty()) {
+                            session.textBeforeCursor
+                        } else {
+                            it.textDraft
+                        },
+                    )
                 }
             }
         }
     }
 
-    /** Type the draft into the focused field on the TV. */
+    /**
+     * Re-assert the whole field.
+     *
+     * Live typing has normally sent the text already, so this exists as a
+     * recovery path: press it if the field and the panel drifted apart.
+     */
     fun sendText() {
         val text = _state.value.textDraft
         if (text.isEmpty()) return
+        if (textSession != null) {
+            _state.update { it.copy(fieldText = text, textFieldFocused = true) }
+            enqueueText(TextEdit.Replace(text))
+            return
+        }
         netScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    withRemote { it.sendText(text) }
+                    withRemote { it.sendText(text, clearPrevious = true) }
                 }
                 if (result == null) {
                     _state.update {
@@ -1236,7 +1328,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     _state.update {
                         it.copy(
-                            textDraft = "",
                             fieldText = result,
                             textFieldFocused = true,
                             textPanelOpen = true,
@@ -1251,6 +1342,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Replace the focused field's contents with nothing. */
     fun clearText() {
+        _state.update { it.copy(textDraft = "", fieldText = "") }
+        if (textSession != null) {
+            enqueueText(TextEdit.Replace(""))
+            return
+        }
         netScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -1259,7 +1355,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (result == null) {
                     _state.update { it.copy(error = str(R.string.error_no_text_field)) }
                 } else {
-                    _state.update { it.copy(textDraft = "", fieldText = result) }
+                    _state.update { it.copy(fieldText = result) }
                 }
             } catch (e: Exception) {
                 reportFailure(e)
@@ -1310,3 +1406,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
 /** One queued sample from the touch surface. */
 private data class TouchSample(val x: Int, val y: Int, val phase: TouchPhase)
+
+/** One queued live edit, bound to the text field's RTI session. */
+private data class QueuedTextEdit(val session: RtiSession, val edit: TextEdit)

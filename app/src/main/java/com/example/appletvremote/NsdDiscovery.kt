@@ -7,6 +7,7 @@ import com.example.appletvremote.protocol.discovery.AppleTvDevice
 import com.example.appletvremote.protocol.discovery.COMPANION_SERVICE_TYPE
 import com.example.appletvremote.protocol.discovery.DeviceDiscovery
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -54,6 +55,9 @@ class NsdDiscovery(context: Context) : DeviceDiscovery {
         try {
             nsd.discoverServices(COMPANION_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
             delay(timeoutMs)
+        } catch (e: CancellationException) {
+            // A cancelled scan must not keep resolving after its scope is gone.
+            throw e
         } catch (_: Exception) {
             // Discovery is unavailable (permission denied, Wi-Fi off, or the
             // service is already registered). Return what we have.

@@ -29,6 +29,9 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
  *    roll at the start cancels itself out and the first thing tvOS sees is the
  *    real direction. A finger that turns around therefore never sends a sample
  *    backwards, however slow it is.
+ *  - **Lifting early.** A flick can end before its direction settles. The lift
+ *    proves the touch was a swipe rather than a tap, so the withheld travel is
+ *    forwarded as a final HOLD instead of ending as a press that goes nowhere.
  *  - **Direction lock.** Afterwards, movement against the chosen direction is
  *    withheld and counted, so a wobble mid-swipe cannot drag the focus back. A
  *    deliberate reversal — more than [reverseConfirmPx] against the direction —
@@ -38,9 +41,11 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
  *    is neither swallowed nor turned into a burst of tiny jumps. The skipped
  *    distance is accumulated, not discarded.
  *
- * Reaching an edge sends RELEASE at the edge and ends the stream, as a finger
- * sliding off the real remote would: pinning it there made tvOS see the finger
- * stop dead and lift with no velocity, which jerked focus back.
+ * Reaching an edge stops the virtual finger there instead of ending the
+ * touch: the coordinate space ends at 0..1000, but the physical finger has not
+ * lifted, so a drag can turn around and come back. Ending the stream at the
+ * edge made a right-then-left swipe inside one touch impossible — the left
+ * half was ignored because the TV had already been told the finger was up.
  */
 class SwipeTracker(
     private val unitsPerPx: Float,
@@ -64,6 +69,12 @@ class SwipeTracker(
     // The last finger sample, in pixels.
     private var fingerX = 0f
     private var fingerY = 0f
+
+    // The last sample that actually moved, used to judge the direction at
+    // lift: an UP event repeats the last position, so its zero delta must not
+    // be mistaken for a finger that agrees with whatever net travel it left.
+    private var moveX = 0f
+    private var moveY = 0f
 
     // Arming: the commit point and when the window opened.
     private var arming = false
@@ -96,6 +107,8 @@ class SwipeTracker(
         dirX = 0f
         dirY = 0f
         withheldPx = 0f
+        moveX = 0f
+        moveY = 0f
         lastEmitNs = nowNs
         return SwipeSample(CENTRE, CENTRE, TouchPhase.PRESS)
     }
@@ -107,22 +120,39 @@ class SwipeTracker(
         val dy = y - fingerY
         fingerX = x
         fingerY = y
+        if (dx != 0f || dy != 0f) {
+            moveX = dx
+            moveY = dy
+        }
         return if (arming) arm(x, y, dx, dy, nowNs) else follow(dx, dy, nowNs)
     }
 
     /**
-     * The finger lifted. Returns the RELEASE to send, or null when the touch
-     * already ended — at an edge, or because it never started.
+     * The finger lifted. Returns the samples still owed to the TV.
+     *
+     * A swipe that lifts while its direction was still being confirmed used to
+     * end as a bare PRESS and RELEASE in the centre: the whole gesture was
+     * swallowed and a quick flick did nothing. Since the lift proves the touch
+     * was not a tap, the travel held back for confirmation is forwarded now,
+     * followed by the RELEASE.
      */
-    fun end(): SwipeSample? {
-        if (!isTouching) return null
-        released = true
+    fun end(nowNs: Long): List<SwipeSample> {
+        if (!isTouching) return emptyList()
+        val out = ArrayList<SwipeSample>(2)
+        if (arming) {
+            // Never leave a short swipe as a press that goes nowhere.
+            flushPending(nowNs)?.let(out::add)
+        }
+        if (!released) {
+            released = true
+            out += SwipeSample(
+                sendX.coerceIn(0f, RANGE_UNITS).roundToInt(),
+                sendY.coerceIn(0f, RANGE_UNITS).roundToInt(),
+                TouchPhase.RELEASE,
+            )
+        }
         touching = false
-        return SwipeSample(
-            sendX.coerceIn(0f, RANGE_UNITS).roundToInt(),
-            sendY.coerceIn(0f, RANGE_UNITS).roundToInt(),
-            TouchPhase.RELEASE,
-        )
+        return out
     }
 
     /** Hold the travel back until the direction is trustworthy. */
@@ -131,19 +161,50 @@ class SwipeTracker(
         val netY = y - armY
         val net = hypot(netX, netY)
         val decided = net >= armConfirmPx || nowNs - armStartNs >= armWindowNs
-        // The latest sample has to point the same way as the net: while the
-        // thumb is still rolling backwards the two disagree, and that is
-        // exactly the moment not to trust the net. A repeated position (the
-        // event that ends a still finger) says nothing either way.
-        val settled = (dx == 0f && dy == 0f) || dx * netX + dy * netY > 0f
-        if (!decided || !settled || net < adoptMinPx) return null
+        // The latest real movement has to point the same way as the net: while
+        // the thumb is still rolling backwards the two disagree, and that is
+        // exactly the moment not to trust the net.
+        if (!decided || !settled(netX, netY) || net < adoptMinPx) return null
+        return confirm(netX, netY, net, nowNs)
+    }
 
+    /**
+     * Confirmation at lift: the touch is over, so waiting for the window to run
+     * out is pointless. The travel is forwarded only when it is worth moving
+     * for and the last real movement did not contradict it.
+     */
+    private fun flushPending(nowNs: Long): SwipeSample? {
+        val netX = fingerX - armX
+        val netY = fingerY - armY
+        val net = hypot(netX, netY)
+        if (net < adoptMinPx) return null
+        // A decisive net does not need the last wobble to agree with it: a
+        // flick often ends with a tiny correction the other way. A short net
+        // still does, so the roll of a thumb that barely moved is ignored.
+        if (net < armConfirmPx && !settled(netX, netY)) return null
+        return confirm(netX, netY, net, nowNs)
+    }
+
+    /** Lock the direction and forward the withheld travel. */
+    private fun confirm(
+        netX: Float,
+        netY: Float,
+        net: Float,
+        nowNs: Long,
+    ): SwipeSample? {
         arming = false
         dirX = netX / net
         dirY = netY / net
-        sendX += netX * unitsPerPx
-        sendY += netY * unitsPerPx
+        sendX = (sendX + netX * unitsPerPx).coerceIn(0f, RANGE_UNITS)
+        sendY = (sendY + netY * unitsPerPx).coerceIn(0f, RANGE_UNITS)
         return publish(nowNs, force = true)
+    }
+
+    /** Whether the last movement the finger made agrees with the net travel. */
+    private fun settled(netX: Float, netY: Float): Boolean {
+        // No movement at all since the commit point says nothing: hold back.
+        if (moveX == 0f && moveY == 0f) return false
+        return moveX * netX + moveY * netY > 0f
     }
 
     /** Follow the finger along the locked direction. */
@@ -170,19 +231,16 @@ class SwipeTracker(
         val moveX = (accepted * dirX - perp * dirY) * unitsPerPx
         val moveY = (accepted * dirY + perp * dirX) * unitsPerPx
         if (moveX == 0f && moveY == 0f) return null
-        sendX += moveX
-        sendY += moveY
+        // Clamp here, not only when publishing: the physical finger may keep
+        // sliding past the virtual edge, and that overshoot must not have to
+        // be undone before a reversal moves the focus back.
+        sendX = (sendX + moveX).coerceIn(0f, RANGE_UNITS)
+        sendY = (sendY + moveY).coerceIn(0f, RANGE_UNITS)
         return publish(nowNs, force = false)
     }
 
-    /** Clamp to the surface, lift at an edge, and throttle the samples. */
+    /** Emit the pending position, throttled and filtered. */
     private fun publish(nowNs: Long, force: Boolean): SwipeSample? {
-        if (sendX < 0f || sendX > RANGE_UNITS || sendY < 0f || sendY > RANGE_UNITS) {
-            sendX = sendX.coerceIn(0f, RANGE_UNITS)
-            sendY = sendY.coerceIn(0f, RANGE_UNITS)
-            released = true
-            return SwipeSample(sendX.roundToInt(), sendY.roundToInt(), TouchPhase.RELEASE)
-        }
         if (!force && nowNs - lastEmitNs < holdIntervalNs) return null
         val moved = hypot(sendX - emittedX, sendY - emittedY)
         if (moved == 0f || moved < minStepUnits) return null

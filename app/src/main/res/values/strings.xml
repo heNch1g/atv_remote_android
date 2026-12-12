@@ -92,7 +92,7 @@
     <string name="text_on_screen">На экране: %1$s</string>
     <string name="text_no_field">На Apple TV сейчас не выбрано поле ввода. Откройте поиск или другое поле и коснитесь его пультом.</string>
     <string name="text_placeholder">Введите текст…</string>
-    <string name="text_focus_hint">Текст отправляется в поле, которое сейчас выделено на Apple TV.</string>
+    <string name="text_focus_hint">Текст уходит в поле на Apple TV сразу, по мере ввода.</string>
     <string name="clear">Очистить</string>
     <string name="send">Отправить</string>
     <string name="close">Закрыть</string>

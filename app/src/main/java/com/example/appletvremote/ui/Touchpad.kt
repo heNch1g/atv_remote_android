@@ -133,17 +133,17 @@ fun Touchpad(
                         }
 
                         val start = committed
-                        // An up event can also carry a large jump (a very quick
-                        // flick). Starting a touch on it would produce a bare
-                        // PRESS+RELEASE in the centre, which tvOS may read as a
-                        // second click, so such a touch stays a plain tap.
-                        if (start == null || tapped || start.changedToUp()) {
-                            // A short touch is a click, even if the finger
-                            // drifted a little below the commit distance.
+                        // A short touch is a click, even if the finger drifted
+                        // a little below the commit distance. This has to come
+                        // before the null check: a tap has no committed sample.
+                        if (tapped) {
                             haptics.tap()
                             onSelect()
                             return@awaitEachGesture
                         }
+                        // The pointer stream ended without a lift (the gesture
+                        // was cancelled): there is nothing to click or swipe.
+                        if (start == null) return@awaitEachGesture
 
                         // A swipe. The press always lands in the middle of the
                         // TV's surface; the dead zone before this moment is not
@@ -158,8 +158,30 @@ fun Touchpad(
                             minStepUnits = minStep,
                         )
                         tracker = swipe
+
+                        if (start.changedToUp()) {
+                            // A very quick flick can deliver its whole travel in
+                            // the same event that lifts the finger. This used to
+                            // be turned into a click, which swallowed the swipe;
+                            // it is forwarded as a one-sample swipe instead.
+                            // Starting at the down point is the only way to
+                            // keep the travel the dead zone would eat, and the
+                            // lift proves this was not a tap.
+                            val now = System.nanoTime()
+                            swipe.begin(down.position.x, down.position.y, now)
+                                .let { onTouch(it.x, it.y, it.phase) }
+                            swipe.move(start.position.x, start.position.y, now)
+                                ?.let { onTouch(it.x, it.y, it.phase) }
+                            swipe.end(now).forEach { onTouch(it.x, it.y, it.phase) }
+                            return@awaitEachGesture
+                        }
+
                         swipe.begin(start.position.x, start.position.y, System.nanoTime())
                             .let { onTouch(it.x, it.y, it.phase) }
+                        // The event that crossed the dead zone now belongs to
+                        // the swipe; consuming it keeps a scrolling parent from
+                        // stealing a vertical drag.
+                        start.consume()
 
                         while (true) {
                             val current = awaitPointerEvent()
@@ -174,39 +196,24 @@ fun Touchpad(
                             )
                             if (sample != null) {
                                 onTouch(sample.x, sample.y, sample.phase)
-                                if (sample.phase == TouchPhase.RELEASE) {
-                                    // Sliding off the edge: lift there and stop
-                                    // sending samples, so the TV gets a release
-                                    // that is still moving and the flick
-                                    // carries on instead of dying. The rest of
-                                    // the gesture belongs to the pad, but there
-                                    // is no finger left to follow.
-                                    if (!current.changedToUp()) {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val up = event.changes
-                                                .firstOrNull { it.id == down.id }
-                                                ?: break
-                                            if (up.changedToUp()) break
-                                            up.consume()
-                                        }
-                                    }
-                                    return@awaitEachGesture
-                                }
                             }
 
                             if (current.changedToUp()) break
                             current.consume()
                         }
 
-                        // Release where the finger actually stopped.
-                        swipe.end()?.let { onTouch(it.x, it.y, it.phase) }
+                        // Release where the finger actually stopped. A swipe
+                        // that lifted while the direction was still being
+                        // confirmed also gets its held-back travel here.
+                        swipe.end(System.nanoTime())
+                            .forEach { onTouch(it.x, it.y, it.phase) }
                     } finally {
                         // The gesture was cancelled mid-swipe: never leave the
                         // TV with a finger held down.
                         tracker?.let { swipe ->
                             if (swipe.isTouching) {
-                                swipe.end()?.let { onTouch(it.x, it.y, it.phase) }
+                                swipe.end(System.nanoTime())
+                                    .forEach { onTouch(it.x, it.y, it.phase) }
                             }
                         }
                         pressed = false

@@ -420,6 +420,30 @@ class AppleTvRemote(
         return current
     }
 
+    // ------------------------------------------------- live text input
+    //
+    // The one-shot [sendText] above restarts the RTI session every time, which
+    // is fine for a single Send button but far too slow for typing. These two
+    // send into a session that is already open, so a keystroke costs one event.
+
+    /** Insert [text] at the cursor of an open RTI session. */
+    fun typeText(session: RtiSession, text: String) {
+        if (text.isEmpty()) return
+        client.sendEvent(
+            "_tiC",
+            mapOf("_tiV" to 1, "_tiD" to RtiPayloads.inputText(session.sessionUuid, text)),
+        )
+    }
+
+    /** Assert the whole field as [text], deleting whatever was there. */
+    fun replaceText(session: RtiSession, text: String) {
+        client.sendEvent(
+            "_tiC",
+            mapOf("_tiV" to 1, "_tiD" to RtiPayloads.clearText(session.sessionUuid)),
+        )
+        typeText(session, text)
+    }
+
     // -------------------------------------------------------------- events
 
     suspend fun subscribe(event: String) =

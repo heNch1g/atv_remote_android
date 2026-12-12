@@ -3,7 +3,6 @@ package com.example.appletvremote.ui
 import com.example.appletvremote.protocol.companion.TouchPhase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -152,7 +151,7 @@ class SwipeTrackerTest {
     }
 
     @Test
-    fun slidingOffAnEdgeLiftsTheFingerThere() {
+    fun theEdgeStopsTheFingerWithoutEndingTheTouch() {
         val rig = Rig()
         rig.begin()
         var x = 200f
@@ -162,11 +161,13 @@ class SwipeTrackerTest {
         }
 
         val last = rig.samples.last()
-        assertEquals(TouchPhase.RELEASE, last.phase)
+        assertEquals(TouchPhase.HOLD, last.phase)
         assertEquals(0, last.x)
-        assertTrue(!rig.tracker.isTouching)
-        assertNull(rig.tracker.move(x, 200f, rig.now() + 16_000_000L))
-        assertNull(rig.tracker.end())
+        assertTrue("the edge ended the touch", rig.tracker.isTouching)
+
+        // Coming back is immediate: the overshoot past the edge is not stored.
+        rig.moveTo(x + 10f, 200f)
+        assertEquals(10, rig.samples.last().x)
     }
 
     @Test
@@ -180,6 +181,39 @@ class SwipeTrackerTest {
         assertEquals(TouchPhase.RELEASE, rig.samples.last().phase)
         val holds = rig.samples.filter { it.phase == TouchPhase.HOLD }
         assertTrue(holds.zipWithNext().all { (a, b) -> b.x < a.x })
+    }
+
+    @Test
+    fun aFlickThatLiftsWhileArmingStillMovesTheFocus() {
+        val rig = Rig()
+        rig.begin()
+        // Seven pixels of travel after the commit point: too short to confirm
+        // the direction on distance, and too quick for the window to run out.
+        // The lift must not swallow the whole swipe.
+        rig.moveTo(193f, 200f, afterNs = 20_000_000L)
+        rig.end(afterNs = 10_000_000L)
+
+        val holds = rig.samples.filter { it.phase == TouchPhase.HOLD }
+        assertEquals(1, holds.size)
+        assertEquals(centre - 7, holds.single().x)
+        assertEquals(TouchPhase.RELEASE, rig.samples.last().phase)
+        assertEquals(holds.single().x, rig.samples.last().x)
+    }
+
+    @Test
+    fun liftingAfterARollDoesNotMoveTheFocusBackwards() {
+        val rig = Rig()
+        rig.begin()
+        // A small backwards slide, then the finger stops and lifts once the
+        // window has passed. The last real movement disagrees with the net, so
+        // the lift must not forward it: only the release goes out.
+        rig.moveTo(206f, 200f, afterNs = 20_000_000L)
+        rig.moveTo(203f, 200f, afterNs = 70_000_000L)
+        rig.end(afterNs = 10_000_000L)
+
+        assertTrue(rig.samples.none { it.phase == TouchPhase.HOLD })
+        assertEquals(TouchPhase.RELEASE, rig.samples.last().phase)
+        assertEquals(centre, rig.samples.last().x)
     }
 
     /** A tracker wired like the pad, with the finger positions in "pixels". */
@@ -213,8 +247,9 @@ class SwipeTrackerTest {
             tracker.move(x, y, clock)?.let { samples += it }
         }
 
-        fun end() {
-            tracker.end()?.let { samples += it }
+        fun end(afterNs: Long = 16_000_000L) {
+            clock += afterNs
+            samples += tracker.end(clock)
         }
     }
 }

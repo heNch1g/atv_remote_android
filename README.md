@@ -4,7 +4,7 @@
 Работает напрямую по протоколу Apple Companion Link — без промежуточного
 сервера, Python-моста и облака.
 
-**Текущая версия:** 0.9.2 · [Скачать APK](https://github.com/heNch1g/atv_remote_android/releases/latest)
+**Текущая версия:** 0.9.3 · [Скачать APK](https://github.com/heNch1g/atv_remote_android/releases/latest)
 
 > Приложение не связано с Apple Inc. «Apple», «Apple TV», «AirPlay» и «Siri»
 > являются товарными знаками Apple Inc. Названия используются только для
@@ -127,6 +127,12 @@ storePassword=...
 keyAlias=...
 keyPassword=...
 ```
+
+Релизы для GitHub собирает workflow `.github/workflows/release.yml` по тегу
+`v*`: он прогоняет тесты, собирает release APK, подписывает его ключом из
+секретов репозитория и прикладывает файл к релизу. Секреты:
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`.
 
 ### Отладочный лог протокола
 

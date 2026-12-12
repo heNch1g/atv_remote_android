@@ -9,9 +9,9 @@ import org.junit.Test
 /**
  * Behaviour of the swipe, checked without a phone or a TV.
  *
- * The thresholds match the ones [Touchpad] uses, with one unit of the virtual
- * surface per pixel of finger travel so the numbers in the tests can be read
- * as travel.
+ * Most tests use one unit of the virtual surface per pixel and lower thresholds
+ * so the numbers stay readable as finger travel. The roll tests use the same
+ * thresholds as [Touchpad], because those thresholds are the point of the fix.
  */
 class SwipeTrackerTest {
 
@@ -202,11 +202,15 @@ class SwipeTrackerTest {
 
     @Test
     fun liftingAfterARollDoesNotMoveTheFocusBackwards() {
-        val rig = Rig()
+        val rig = Rig(
+            armConfirmPx = 24f,
+            armWindowNs = 140_000_000L,
+            armMinPx = 16f,
+            flushMinPx = 4f,
+        )
         rig.begin()
-        // A small backwards slide, then the finger stops and lifts once the
-        // window has passed. The last real movement disagrees with the net, so
-        // the lift must not forward it: only the release goes out.
+        // A backwards slide shorter than a turn: jitter, not a new direction.
+        // The finger then stops and lifts without ever confirming a swipe.
         rig.moveTo(206f, 200f, afterNs = 20_000_000L)
         rig.moveTo(203f, 200f, afterNs = 70_000_000L)
         rig.end(afterNs = 10_000_000L)
@@ -216,15 +220,92 @@ class SwipeTrackerTest {
         assertEquals(centre, rig.samples.last().x)
     }
 
+    @Test
+    fun aRollBeforeALeftSwipeDoesNotMoveTheFocusRight() {
+        val rig = Rig(
+            armConfirmPx = 24f,
+            armWindowNs = 140_000_000L,
+            armMinPx = 16f,
+            flushMinPx = 4f,
+        )
+        rig.begin()
+        // The contact patch slides right while the thumb flattens. It must not
+        // confirm a direction by itself...
+        rig.moveTo(206f, 200f, afterNs = 20_000_000L)
+        rig.moveTo(212f, 200f, afterNs = 20_000_000L)
+        rig.moveTo(218f, 200f, afterNs = 20_000_000L)
+        // ...and only then does the real swipe to the left begin.
+        rig.moveTo(214f, 200f, afterNs = 20_000_000L)
+        rig.moveTo(208f, 200f, afterNs = 20_000_000L)
+        rig.moveTo(200f, 200f, afterNs = 20_000_000L)
+        rig.end(afterNs = 16_000_000L)
+
+        val holds = rig.samples.filter { it.phase == TouchPhase.HOLD }
+        assertTrue("the swipe never reached the TV", holds.isNotEmpty())
+        assertTrue(
+            "the focus moved right before the real swipe: ${holds.map { it.x }}",
+            holds.all { it.x <= centre },
+        )
+        assertTrue(rig.samples.last().x < centre)
+    }
+
+    @Test
+    fun aRollBeforeADownwardSwipeDoesNotMoveTheFocusUp() {
+        val rig = Rig(
+            armConfirmPx = 24f,
+            armWindowNs = 140_000_000L,
+            armMinPx = 16f,
+            flushMinPx = 4f,
+        )
+        rig.begin()
+        // Same contact-patch roll, this time upwards.
+        rig.moveTo(200f, 206f, afterNs = 20_000_000L)
+        rig.moveTo(200f, 212f, afterNs = 20_000_000L)
+        rig.moveTo(200f, 218f, afterNs = 20_000_000L)
+        rig.moveTo(200f, 214f, afterNs = 20_000_000L)
+        rig.moveTo(200f, 208f, afterNs = 20_000_000L)
+        rig.moveTo(200f, 200f, afterNs = 20_000_000L)
+        rig.end(afterNs = 16_000_000L)
+
+        val holds = rig.samples.filter { it.phase == TouchPhase.HOLD }
+        assertTrue("the swipe never reached the TV", holds.isNotEmpty())
+        assertTrue(
+            "the focus moved up before the real swipe: ${holds.map { it.y }}",
+            holds.all { it.y <= centre },
+        )
+        assertTrue(rig.samples.last().y < centre)
+    }
+
+    @Test
+    fun thePadThresholdsStillConfirmANormalSwipe() {
+        val rig = Rig(
+            armConfirmPx = 24f,
+            armWindowNs = 140_000_000L,
+            armMinPx = 16f,
+            flushMinPx = 4f,
+        )
+        rig.begin()
+        // Four pixels per sample: 24 px is the pad's confirm distance.
+        repeat(7) { step -> rig.moveTo(200f - 4f * (step + 1), 200f) }
+
+        val first = rig.samples.first { it.phase == TouchPhase.HOLD }
+        assertEquals(centre - 24, first.x)
+    }
+
     /** A tracker wired like the pad, with the finger positions in "pixels". */
     private class Rig(
         private val holdIntervalNs: Long = 16_000_000L,
+        armConfirmPx: Float = 9f,
+        armWindowNs: Long = 70_000_000L,
+        armMinPx: Float = 2.5f,
+        flushMinPx: Float = 2.5f,
     ) {
         val tracker = SwipeTracker(
             unitsPerPx = 1f,
-            armConfirmPx = 9f,
-            armWindowNs = 70_000_000L,
-            adoptMinPx = 2.5f,
+            armConfirmPx = armConfirmPx,
+            armWindowNs = armWindowNs,
+            armMinPx = armMinPx,
+            flushMinPx = flushMinPx,
             reverseConfirmPx = 7f,
             holdIntervalNs = holdIntervalNs,
             minStepUnits = 4f,

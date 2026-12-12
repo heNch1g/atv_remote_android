@@ -23,12 +23,18 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
  * own) and the travel is held back:
  *
  *  - **Arming.** Nothing is sent until the net travel from the commit point is
- *    either [armConfirmPx], or at least [adoptMinPx] once [armWindowNs] has
+ *    either [armConfirmPx], or at least [armMinPx] once [armWindowNs] has
  *    passed — and in both cases only while the latest sample still moves the
  *    way the net points. Only the *net* displacement is then forwarded, so the
  *    roll at the start cancels itself out and the first thing tvOS sees is the
  *    real direction. A finger that turns around therefore never sends a sample
  *    backwards, however slow it is.
+ *  - **Roll.** If the finger turns around before the direction is confirmed,
+ *    the travel before the turn was the contact patch sliding under a
+ *    flattening thumb, not the swipe. The arming origin moves to the turn, so
+ *    that stretch is neither sent nor subtracted from the real swipe. A
+ *    reversed finger then needs only [flushMinPx] to confirm, because the turn
+ *    itself already proved the direction.
  *  - **Lifting early.** A flick can end before its direction settles. The lift
  *    proves the touch was a swipe rather than a tap, so the withheld travel is
  *    forwarded as a final HOLD instead of ending as a press that goes nowhere.
@@ -51,7 +57,8 @@ class SwipeTracker(
     private val unitsPerPx: Float,
     private val armConfirmPx: Float,
     private val armWindowNs: Long,
-    private val adoptMinPx: Float,
+    private val armMinPx: Float,
+    private val flushMinPx: Float,
     private val reverseConfirmPx: Float,
     private val holdIntervalNs: Long,
     private val minStepUnits: Float,
@@ -81,6 +88,10 @@ class SwipeTracker(
     private var armX = 0f
     private var armY = 0f
     private var armStartNs = 0L
+    private var armReversed = false
+    private var armExtremeX = 0f
+    private var armExtremeY = 0f
+    private var turnPx = 0f
 
     // Locked direction as a unit vector, and travel withheld against it.
     private var dirX = 0f
@@ -109,6 +120,10 @@ class SwipeTracker(
         withheldPx = 0f
         moveX = 0f
         moveY = 0f
+        armReversed = false
+        armExtremeX = x
+        armExtremeY = y
+        turnPx = 0f
         lastEmitNs = nowNs
         return SwipeSample(CENTRE, CENTRE, TouchPhase.PRESS)
     }
@@ -120,6 +135,34 @@ class SwipeTracker(
         val dy = y - fingerY
         fingerX = x
         fingerY = y
+        if (arming && (dx != 0f || dy != 0f)) {
+            val netX = x - armX
+            val netY = y - armY
+            val net = hypot(netX, netY)
+            if (net > 0f) {
+                // Movement back toward the arming origin means the contact
+                // patch is no longer sliding under a flattening thumb. A few
+                // pixels can be jitter, so wait for a real turn before
+                // restarting the measurement at the extreme.
+                val along = (dx * netX + dy * netY) / net
+                if (along < 0f) {
+                    turnPx += -along
+                    if (turnPx >= flushMinPx) {
+                        armX = armExtremeX
+                        armY = armExtremeY
+                        armStartNs = nowNs
+                        armReversed = true
+                        turnPx = 0f
+                        armExtremeX = x
+                        armExtremeY = y
+                    }
+                } else {
+                    turnPx = 0f
+                    armExtremeX = x
+                    armExtremeY = y
+                }
+            }
+        }
         if (dx != 0f || dy != 0f) {
             moveX = dx
             moveY = dy
@@ -160,11 +203,16 @@ class SwipeTracker(
         val netX = x - armX
         val netY = y - armY
         val net = hypot(netX, netY)
-        val decided = net >= armConfirmPx || nowNs - armStartNs >= armWindowNs
+        // After a turn the roll is behind us, so the real swipe confirms much
+        // sooner than the first, unverified stretch.
+        val confirmPx = if (armReversed) flushMinPx else armConfirmPx
+        val windowNs = if (armReversed) armWindowNs / 2 else armWindowNs
+        val minPx = if (armReversed) flushMinPx else armMinPx
+        val decided = net >= confirmPx || nowNs - armStartNs >= windowNs
         // The latest real movement has to point the same way as the net: while
         // the thumb is still rolling backwards the two disagree, and that is
         // exactly the moment not to trust the net.
-        if (!decided || !settled(netX, netY) || net < adoptMinPx) return null
+        if (!decided || !settled(netX, netY) || net < minPx) return null
         return confirm(netX, netY, net, nowNs)
     }
 
@@ -177,11 +225,10 @@ class SwipeTracker(
         val netX = fingerX - armX
         val netY = fingerY - armY
         val net = hypot(netX, netY)
-        if (net < adoptMinPx) return null
-        // A decisive net does not need the last wobble to agree with it: a
-        // flick often ends with a tiny correction the other way. A short net
-        // still does, so the roll of a thumb that barely moved is ignored.
-        if (net < armConfirmPx && !settled(netX, netY)) return null
+        if (net < flushMinPx) return null
+        // Never trust a net that the last real movement contradicts: this is
+        // the roll of a thumb that is being lifted, not a swipe.
+        if (!settled(netX, netY)) return null
         return confirm(netX, netY, net, nowNs)
     }
 

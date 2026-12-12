@@ -152,7 +152,8 @@ fun Touchpad(
                             unitsPerPx = unitsPerPx,
                             armConfirmPx = ARM_CONFIRM_DP.dp.toPx(),
                             armWindowNs = ARM_WINDOW_NS,
-                            adoptMinPx = ARM_MIN_DP.dp.toPx(),
+                            armMinPx = ARM_MIN_DP.dp.toPx(),
+                            flushMinPx = FLUSH_MIN_DP.dp.toPx(),
                             reverseConfirmPx = REVERSE_CONFIRM_DP.dp.toPx(),
                             holdIntervalNs = HOLD_INTERVAL_NS,
                             minStepUnits = minStep,
@@ -244,10 +245,12 @@ fun Touchpad(
 private const val GAIN_UNITS_PER_DP = 6f
 
 /**
- * Net travel that settles the direction of a swipe on its own, in dp. A normal
- * swipe crosses this within a few tens of milliseconds.
+ * Net travel that settles the direction of a swipe on its own, in dp. This is
+ * deliberately larger than the initial roll of a flattening thumb: at 9 dp the
+ * roll itself was being confirmed and sent, which showed up as the focus
+ * jumping one item the wrong way before the real swipe took over.
  */
-private const val ARM_CONFIRM_DP = 9f
+private const val ARM_CONFIRM_DP = 24f
 
 /**
  * How long the direction may stay undecided, in nanoseconds. A slow swipe
@@ -255,10 +258,21 @@ private const val ARM_CONFIRM_DP = 9f
  * already reached [ARM_MIN_DP]; waiting any longer would make the pad feel
  * laggy.
  */
-private const val ARM_WINDOW_NS = 70_000_000L
+private const val ARM_WINDOW_NS = 140_000_000L
 
-/** Smallest net travel worth acting on once [ARM_WINDOW_NS] has passed. */
-private const val ARM_MIN_DP = 2.5f
+/**
+ * Smallest net travel worth acting on once [ARM_WINDOW_NS] has passed. It is
+ * kept well above the roll as well, or a slow contact-patch slide would arm
+ * the swipe in the wrong direction before the finger turns around.
+ */
+private const val ARM_MIN_DP = 16f
+
+/**
+ * Travel that confirms a swipe after the finger has already turned around, and
+ * the minimum forwarded at lift. The turn has proved the direction, so waiting
+ * for the full [ARM_CONFIRM_DP] would only add lag.
+ */
+private const val FLUSH_MIN_DP = 4f
 
 /**
  * Travel against the chosen direction that counts as a real reversal rather

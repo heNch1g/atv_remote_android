@@ -23,12 +23,11 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
  * own) and the travel is held back:
  *
  *  - **Arming.** Nothing is sent until the net travel from the commit point is
- *    either [armConfirmPx], or at least [armMinPx] once [armWindowNs] has
- *    passed — and in both cases only while the latest sample still moves the
- *    way the net points. Only the *net* displacement is then forwarded, so the
- *    roll at the start cancels itself out and the first thing tvOS sees is the
- *    real direction. A finger that turns around therefore never sends a sample
- *    backwards, however slow it is.
+ *    [armConfirmPx] and the latest sample still moves the way the net points.
+ *    Waiting for a timeout instead let a slow roll of the contact patch arm the
+ *    swipe; requiring the full distance makes the direction trustworthy. Only
+ *    a [firstStepCapPx] part of that displacement is then forwarded, so a long
+ *    confirmation does not turn into one oversized jump of the focus.
  *  - **Roll.** If the finger turns around before the direction is confirmed,
  *    the travel before the turn was the contact patch sliding under a
  *    flattening thumb, not the swipe. The arming origin moves to the turn, so
@@ -56,8 +55,7 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
 class SwipeTracker(
     private val unitsPerPx: Float,
     private val armConfirmPx: Float,
-    private val armWindowNs: Long,
-    private val armMinPx: Float,
+    private val firstStepCapPx: Float,
     private val flushMinPx: Float,
     private val reverseConfirmPx: Float,
     private val holdIntervalNs: Long,
@@ -83,11 +81,10 @@ class SwipeTracker(
     private var moveX = 0f
     private var moveY = 0f
 
-    // Arming: the commit point and when the window opened.
+    // Arming: where the measurement starts, and the extreme reached since.
     private var arming = false
     private var armX = 0f
     private var armY = 0f
-    private var armStartNs = 0L
     private var armReversed = false
     private var armExtremeX = 0f
     private var armExtremeY = 0f
@@ -113,7 +110,6 @@ class SwipeTracker(
         fingerY = y
         armX = x
         armY = y
-        armStartNs = nowNs
         arming = true
         dirX = 0f
         dirY = 0f
@@ -150,7 +146,6 @@ class SwipeTracker(
                     if (turnPx >= flushMinPx) {
                         armX = armExtremeX
                         armY = armExtremeY
-                        armStartNs = nowNs
                         armReversed = true
                         turnPx = 0f
                         armExtremeX = x
@@ -167,7 +162,7 @@ class SwipeTracker(
             moveX = dx
             moveY = dy
         }
-        return if (arming) arm(x, y, dx, dy, nowNs) else follow(dx, dy, nowNs)
+        return if (arming) arm(x, y, nowNs) else follow(dx, dy, nowNs)
     }
 
     /**
@@ -198,28 +193,30 @@ class SwipeTracker(
         return out
     }
 
-    /** Hold the travel back until the direction is trustworthy. */
-    private fun arm(x: Float, y: Float, dx: Float, dy: Float, nowNs: Long): SwipeSample? {
+    /**
+     * Hold the travel back until the direction is trustworthy.
+     *
+     * The first direction of a touch is deliberately hard to confirm: a thumb
+     * flattens into the glass and drags the contact patch a few millimetres
+     * before the real swipe starts. Waiting only for time let that roll arm
+     * the swipe, so this waits for the full distance instead. A turn resets the
+     * origin and confirms much sooner, because there the roll is already over.
+     */
+    private fun arm(x: Float, y: Float, nowNs: Long): SwipeSample? {
         val netX = x - armX
         val netY = y - armY
         val net = hypot(netX, netY)
-        // After a turn the roll is behind us, so the real swipe confirms much
-        // sooner than the first, unverified stretch.
         val confirmPx = if (armReversed) flushMinPx else armConfirmPx
-        val windowNs = if (armReversed) armWindowNs / 2 else armWindowNs
-        val minPx = if (armReversed) flushMinPx else armMinPx
-        val decided = net >= confirmPx || nowNs - armStartNs >= windowNs
         // The latest real movement has to point the same way as the net: while
         // the thumb is still rolling backwards the two disagree, and that is
         // exactly the moment not to trust the net.
-        if (!decided || !settled(netX, netY) || net < minPx) return null
+        if (net < confirmPx || !settled(netX, netY)) return null
         return confirm(netX, netY, net, nowNs)
     }
 
     /**
-     * Confirmation at lift: the touch is over, so waiting for the window to run
-     * out is pointless. The travel is forwarded only when it is worth moving
-     * for and the last real movement did not contradict it.
+     * Confirmation at lift: the touch is over, so the withheld travel is
+     * forwarded if it is worth moving for and the last real movement agrees.
      */
     private fun flushPending(nowNs: Long): SwipeSample? {
         val netX = fingerX - armX
@@ -232,7 +229,13 @@ class SwipeTracker(
         return confirm(netX, netY, net, nowNs)
     }
 
-    /** Lock the direction and forward the withheld travel. */
+    /**
+     * Lock the direction and forward the withheld travel.
+     *
+     * Only a capped part of the first step is forwarded. Confirming the
+     * direction now takes enough travel to outlast the roll; sending all of it
+     * as one jump would make a short swipe overshoot the focus.
+     */
     private fun confirm(
         netX: Float,
         netY: Float,
@@ -242,8 +245,9 @@ class SwipeTracker(
         arming = false
         dirX = netX / net
         dirY = netY / net
-        sendX = (sendX + netX * unitsPerPx).coerceIn(0f, RANGE_UNITS)
-        sendY = (sendY + netY * unitsPerPx).coerceIn(0f, RANGE_UNITS)
+        val step = net.coerceAtMost(firstStepCapPx)
+        sendX = (sendX + dirX * step * unitsPerPx).coerceIn(0f, RANGE_UNITS)
+        sendY = (sendY + dirY * step * unitsPerPx).coerceIn(0f, RANGE_UNITS)
         return publish(nowNs, force = true)
     }
 

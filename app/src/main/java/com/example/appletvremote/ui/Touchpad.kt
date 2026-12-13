@@ -151,8 +151,7 @@ fun Touchpad(
                         val swipe = SwipeTracker(
                             unitsPerPx = unitsPerPx,
                             armConfirmPx = ARM_CONFIRM_DP.dp.toPx(),
-                            armWindowNs = ARM_WINDOW_NS,
-                            armMinPx = ARM_MIN_DP.dp.toPx(),
+                            firstStepCapPx = FIRST_STEP_DP.dp.toPx(),
                             flushMinPx = FLUSH_MIN_DP.dp.toPx(),
                             reverseConfirmPx = REVERSE_CONFIRM_DP.dp.toPx(),
                             holdIntervalNs = HOLD_INTERVAL_NS,
@@ -246,26 +245,19 @@ private const val GAIN_UNITS_PER_DP = 6f
 
 /**
  * Net travel that settles the direction of a swipe on its own, in dp. This is
- * deliberately larger than the initial roll of a flattening thumb: at 9 dp the
- * roll itself was being confirmed and sent, which showed up as the focus
- * jumping one item the wrong way before the real swipe took over.
+ * deliberately larger than the initial roll of a flattening thumb: confirming
+ * it by time (the old 9 dp / 70 ms) or by a short distance let the roll arm the
+ * swipe, which showed up as the focus jumping one item the wrong way before the
+ * real swipe took over. A slow roll no longer has a time path at all.
  */
-private const val ARM_CONFIRM_DP = 24f
+private const val ARM_CONFIRM_DP = 36f
 
 /**
- * How long the direction may stay undecided, in nanoseconds. A slow swipe
- * sends its first sample when this runs out, provided the net travel has
- * already reached [ARM_MIN_DP]; waiting any longer would make the pad feel
- * laggy.
+ * The largest first step forwarded after confirmation, in dp. Confirmation
+ * waits out the roll, so by the time it happens the finger may have travelled
+ * more than one comfortable focus step; this keeps the first movement natural.
  */
-private const val ARM_WINDOW_NS = 140_000_000L
-
-/**
- * Smallest net travel worth acting on once [ARM_WINDOW_NS] has passed. It is
- * kept well above the roll as well, or a slow contact-patch slide would arm
- * the swipe in the wrong direction before the finger turns around.
- */
-private const val ARM_MIN_DP = 16f
+private const val FIRST_STEP_DP = 24f
 
 /**
  * Travel that confirms a swipe after the finger has already turned around, and

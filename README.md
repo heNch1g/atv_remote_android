@@ -4,7 +4,7 @@
 Работает напрямую по протоколу Apple Companion Link — без промежуточного
 сервера, Python-моста и облака.
 
-**Текущая версия:** 0.9.7 · [Скачать APK](https://github.com/heNch1g/atv_remote_android/releases/latest)
+**Текущая версия:** 0.9.8 · [Скачать APK](https://github.com/heNch1g/atv_remote_android/releases/latest)
 
 > Приложение не связано с Apple Inc. «Apple», «Apple TV», «AirPlay» и «Siri»
 > являются товарными знаками Apple Inc. Названия используются только для

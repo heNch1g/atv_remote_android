@@ -24,19 +24,21 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
  *
  *  - **Arming.** Nothing is sent until the net travel from the commit point is
  *    [armConfirmPx] and the latest sample still moves the way the net points.
- *    Waiting for a timeout instead let a slow roll of the contact patch arm the
- *    swipe; requiring the full distance makes the direction trustworthy. Only
- *    a [firstStepCapPx] part of that displacement is then forwarded, so a long
- *    confirmation does not turn into one oversized jump of the focus.
+ *    This stretch is a dead zone: it confirms the direction but is *not*
+ *    forwarded. Forwarding it as one accumulated step made the focus jump and
+ *    read as a fast flick; the first movement after confirmation is relative,
+ *    exactly like a trackpad.
  *  - **Roll.** If the finger turns around before the direction is confirmed,
  *    the travel before the turn was the contact patch sliding under a
  *    flattening thumb, not the swipe. The arming origin moves to the turn, so
  *    that stretch is neither sent nor subtracted from the real swipe. A
  *    reversed finger then needs only [flushMinPx] to confirm, because the turn
- *    itself already proved the direction.
+ *    itself already proved the direction. Even if a long roll did confirm the
+ *    wrong way, nothing was sent, and the direction lock flips when the real
+ *    swipe starts.
  *  - **Lifting early.** A flick can end before its direction settles. The lift
- *    proves the touch was a swipe rather than a tap, so the withheld travel is
- *    forwarded as a final HOLD instead of ending as a press that goes nowhere.
+ *    proves the touch was a swipe rather than a tap, so a capped step is sent
+ *    instead of ending as a press that goes nowhere.
  *  - **Direction lock.** Afterwards, movement against the chosen direction is
  *    withheld and counted, so a wobble mid-swipe cannot drag the focus back. A
  *    deliberate reversal — more than [reverseConfirmPx] against the direction —
@@ -55,7 +57,7 @@ data class SwipeSample(val x: Int, val y: Int, val phase: TouchPhase)
 class SwipeTracker(
     private val unitsPerPx: Float,
     private val armConfirmPx: Float,
-    private val firstStepCapPx: Float,
+    private val flushCapPx: Float,
     private val flushMinPx: Float,
     private val reverseConfirmPx: Float,
     private val holdIntervalNs: Long,
@@ -95,6 +97,9 @@ class SwipeTracker(
     private var dirY = 0f
     private var withheldPx = 0f
 
+    // Whether any HOLD has gone out; if not, the lift still owes a step.
+    private var forwarded = false
+
     /** Whether the TV still holds a finger down, so a RELEASE is owed. */
     val isTouching: Boolean get() = touching && !released
 
@@ -120,6 +125,7 @@ class SwipeTracker(
         armExtremeX = x
         armExtremeY = y
         turnPx = 0f
+        forwarded = false
         lastEmitNs = nowNs
         return SwipeSample(CENTRE, CENTRE, TouchPhase.PRESS)
     }
@@ -168,18 +174,18 @@ class SwipeTracker(
     /**
      * The finger lifted. Returns the samples still owed to the TV.
      *
-     * A swipe that lifts while its direction was still being confirmed used to
-     * end as a bare PRESS and RELEASE in the centre: the whole gesture was
-     * swallowed and a quick flick did nothing. Since the lift proves the touch
-     * was not a tap, the travel held back for confirmation is forwarded now,
-     * followed by the RELEASE.
+     * If the direction was never confirmed, the lift forwards a capped step so
+     * a short flick is not swallowed. If it was confirmed but no relative
+     * movement followed yet (a flick delivered in one sample), the same capped
+     * step is owed as well.
      */
     fun end(nowNs: Long): List<SwipeSample> {
         if (!isTouching) return emptyList()
         val out = ArrayList<SwipeSample>(2)
         if (arming) {
-            // Never leave a short swipe as a press that goes nowhere.
             flushPending(nowNs)?.let(out::add)
+        } else if (!forwarded) {
+            flushConfirmed(nowNs)?.let(out::add)
         }
         if (!released) {
             released = true
@@ -201,6 +207,7 @@ class SwipeTracker(
      * before the real swipe starts. Waiting only for time let that roll arm
      * the swipe, so this waits for the full distance instead. A turn resets the
      * origin and confirms much sooner, because there the roll is already over.
+     * The confirming travel itself is a dead zone and is not sent.
      */
     private fun arm(x: Float, y: Float, nowNs: Long): SwipeSample? {
         val netX = x - armX
@@ -211,12 +218,12 @@ class SwipeTracker(
         // the thumb is still rolling backwards the two disagree, and that is
         // exactly the moment not to trust the net.
         if (net < confirmPx || !settled(netX, netY)) return null
-        return confirm(netX, netY, net, nowNs)
+        return confirm(netX, netY, net, nowNs, forward = false)
     }
 
     /**
-     * Confirmation at lift: the touch is over, so the withheld travel is
-     * forwarded if it is worth moving for and the last real movement agrees.
+     * Confirmation at lift: the touch is over, so a capped step is forwarded if
+     * it is worth moving for and the last real movement agrees.
      */
     private fun flushPending(nowNs: Long): SwipeSample? {
         val netX = fingerX - armX
@@ -226,26 +233,35 @@ class SwipeTracker(
         // Never trust a net that the last real movement contradicts: this is
         // the roll of a thumb that is being lifted, not a swipe.
         if (!settled(netX, netY)) return null
-        return confirm(netX, netY, net, nowNs)
+        return confirm(netX, netY, net, nowNs, forward = true)
     }
 
     /**
-     * Lock the direction and forward the withheld travel.
-     *
-     * Only a capped part of the first step is forwarded. Confirming the
-     * direction now takes enough travel to outlast the roll; sending all of it
-     * as one jump would make a short swipe overshoot the focus.
+     * The touch ended after confirmation without a relative sample. Send a
+     * capped step in the locked direction so a one-sample flick still moves.
      */
+    private fun flushConfirmed(nowNs: Long): SwipeSample? {
+        val net = hypot(fingerX - armX, fingerY - armY)
+        if (net < flushMinPx) return null
+        val step = net.coerceAtMost(flushCapPx)
+        sendX = (sendX + dirX * step * unitsPerPx).coerceIn(0f, RANGE_UNITS)
+        sendY = (sendY + dirY * step * unitsPerPx).coerceIn(0f, RANGE_UNITS)
+        return publish(nowNs, force = true)
+    }
+
+    /** Lock the direction; forward a capped step only when the touch is over. */
     private fun confirm(
         netX: Float,
         netY: Float,
         net: Float,
         nowNs: Long,
+        forward: Boolean,
     ): SwipeSample? {
         arming = false
         dirX = netX / net
         dirY = netY / net
-        val step = net.coerceAtMost(firstStepCapPx)
+        if (!forward) return null
+        val step = net.coerceAtMost(flushCapPx)
         sendX = (sendX + dirX * step * unitsPerPx).coerceIn(0f, RANGE_UNITS)
         sendY = (sendY + dirY * step * unitsPerPx).coerceIn(0f, RANGE_UNITS)
         return publish(nowNs, force = true)
@@ -298,6 +314,7 @@ class SwipeTracker(
         emittedX = sendX
         emittedY = sendY
         lastEmitNs = nowNs
+        forwarded = true
         return SwipeSample(sendX.roundToInt(), sendY.roundToInt(), TouchPhase.HOLD)
     }
 

@@ -151,7 +151,7 @@ fun Touchpad(
                         val swipe = SwipeTracker(
                             unitsPerPx = unitsPerPx,
                             armConfirmPx = ARM_CONFIRM_DP.dp.toPx(),
-                            firstStepCapPx = FIRST_STEP_DP.dp.toPx(),
+                            flushCapPx = FLUSH_CAP_DP.dp.toPx(),
                             flushMinPx = FLUSH_MIN_DP.dp.toPx(),
                             reverseConfirmPx = REVERSE_CONFIRM_DP.dp.toPx(),
                             holdIntervalNs = HOLD_INTERVAL_NS,
@@ -245,19 +245,19 @@ private const val GAIN_UNITS_PER_DP = 6f
 
 /**
  * Net travel that settles the direction of a swipe on its own, in dp. This is
- * deliberately larger than the initial roll of a flattening thumb: confirming
- * it by time (the old 9 dp / 70 ms) or by a short distance let the roll arm the
- * swipe, which showed up as the focus jumping one item the wrong way before the
- * real swipe took over. A slow roll no longer has a time path at all.
+ * This is only the dead zone that arms relative tracking. It does not have to
+ * outlast the roll any more: confirming a direction sends nothing, so even a
+ * roll that arms the wrong way cannot move the focus; the direction lock flips
+ * when the real swipe starts.
  */
-private const val ARM_CONFIRM_DP = 36f
+private const val ARM_CONFIRM_DP = 32f
 
 /**
- * The largest first step forwarded after confirmation, in dp. Confirmation
- * waits out the roll, so by the time it happens the finger may have travelled
- * more than one comfortable focus step; this keeps the first movement natural.
+ * The largest step forwarded when the touch ends before any relative movement
+ * has gone out, in dp. A continuous swipe forwards only movement after the
+ * dead zone, so nothing jumps; this cap covers a flick delivered in one sample.
  */
-private const val FIRST_STEP_DP = 24f
+private const val FLUSH_CAP_DP = 16f
 
 /**
  * Travel that confirms a swipe after the finger has already turned around, and

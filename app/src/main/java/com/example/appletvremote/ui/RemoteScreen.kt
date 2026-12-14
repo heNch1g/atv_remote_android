@@ -94,10 +94,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.appletvremote.BuildConfig
 import com.example.appletvremote.PadMode
 import com.example.appletvremote.R
 import com.example.appletvremote.ThemeMode
 import com.example.appletvremote.UiState
+import com.example.appletvremote.UpdateState
 import com.example.appletvremote.positionNow
 import com.example.appletvremote.protocol.companion.Button as RemoteButton
 import com.example.appletvremote.protocol.companion.TouchPhase
@@ -135,6 +137,9 @@ fun RemoteScreen(
     onPairPlayer: () -> Unit,
     onShowPlayer: () -> Unit,
     onSkip: (Double) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
 ) {
     var showSettings by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
@@ -421,6 +426,13 @@ fun RemoteScreen(
                         error = state.nowPlayingError,
                         onPair = onPairPlayer,
                     )
+                    Spacer(Modifier.height(16.dp))
+                    UpdateSection(
+                        update = state.update,
+                        onCheck = onCheckUpdate,
+                        onDownload = onDownloadUpdate,
+                        onInstall = onInstallUpdate,
+                    )
                 }
             },
             confirmButton = {
@@ -502,6 +514,107 @@ private fun SettingThemeRow(
                         maxLines = 1,
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Update check and download. The check runs the first time the settings dialog
+ * opens, and the button repeats it on demand. This is the only part of the app
+ * that talks to the internet, and only when the section is opened.
+ */
+@Composable
+private fun UpdateSection(
+    update: UpdateState,
+    onCheck: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    LaunchedEffect(Unit) {
+        if (!update.checked && !update.ready) onCheck()
+    }
+    Column {
+        Text(
+            text = stringResource(R.string.setting_updates),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+            text = stringResource(R.string.update_installed, BuildConfig.VERSION_NAME),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        val available = update.available
+        when {
+            update.checking -> Text(
+                text = stringResource(R.string.update_checking),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            update.error != null -> Text(
+                text = update.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+
+            available != null -> {
+                Text(
+                    text = stringResource(R.string.update_available, available.version),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (available.size > 0) {
+                    Text(
+                        text = stringResource(
+                            R.string.update_size,
+                            "%.1f".format(available.size / 1024.0 / 1024.0),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                when {
+                    update.downloading -> {
+                        LinearProgressIndicator(
+                            progress = { update.progress ?: 0f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.update_downloading),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    update.ready -> Button(onClick = onInstall) {
+                        Text(stringResource(R.string.update_install))
+                    }
+
+                    else -> Button(onClick = onDownload) {
+                        Text(stringResource(R.string.update_download))
+                    }
+                }
+            }
+
+            update.checked -> Text(
+                text = stringResource(R.string.update_latest),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (!update.checking && !update.downloading) {
+            TextButton(onClick = onCheck) {
+                Text(stringResource(R.string.update_check))
             }
         }
     }

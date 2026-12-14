@@ -193,6 +193,9 @@ private fun AppRoot(vm: RemoteViewModel) {
                 onPairPlayer = { vm.startAirPlayPairing(screen.device) },
                 onShowPlayer = vm::showPlayerNotification,
                 onSkip = vm::skip,
+                onCheckUpdate = vm::checkForUpdates,
+                onDownloadUpdate = vm::downloadUpdate,
+                onInstallUpdate = vm::installUpdate,
             )
         }
     }

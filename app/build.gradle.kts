@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.appletvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.9.6"
+        versionCode = 16
+        versionName = "0.9.7"
     }
 
     signingConfigs {
@@ -106,6 +106,8 @@ dependencies {
 
     // The swipe rules live in a plain class so they can be checked on the JVM.
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for release parsing tests; android.jar only has stubs.
+    testImplementation("org.json:json:20240303")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

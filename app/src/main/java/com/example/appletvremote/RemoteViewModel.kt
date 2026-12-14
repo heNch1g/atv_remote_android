@@ -3,8 +3,11 @@ package com.example.appletvremote
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.appletvremote.protocol.Log
@@ -37,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 /** How the central pad behaves: discrete direction buttons or a touch surface. */
@@ -100,6 +104,8 @@ data class UiState(
     val airplayPaired: Boolean = false,
     /** A failure of the optional now-playing tunnel, shown in settings. */
     val nowPlayingError: String? = null,
+    /** GitHub update check and download, driven from settings. */
+    val update: UpdateState = UpdateState(),
 )
 
 /**
@@ -141,6 +147,9 @@ fun UiState.withNowPlaying(playing: NowPlaying?): UiState {
 }
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
+
+    /** The application context, for install intents and the update cache. */
+    private val context: Application = getApplication()
 
     private val discovery = NsdDiscovery(app)
     private val store = CredentialStore(app)
@@ -188,6 +197,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** The RTI session of the field the TV currently has focused. */
     @Volatile
     private var textSession: RtiSession? = null
+
+    /** The APK downloaded for the pending update, if any. */
+    private var updateFile: File? = null
 
     /**
      * Bumped on every connection. A late disconnect callback from a replaced
@@ -1363,6 +1375,140 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------- updates
+
+    /**
+     * Ask GitHub for the latest release. Called when the update section is
+     * opened and by its button; this is the only outbound internet request the
+     * app makes.
+     */
+    fun checkForUpdates() {
+        val current = _state.value.update
+        if (current.checking || current.downloading) return
+        _state.update {
+            it.copy(
+                update = it.update.copy(
+                    checking = true,
+                    checked = false,
+                    available = null,
+                    ready = false,
+                    progress = null,
+                    error = null,
+                ),
+            )
+        }
+        netScope.launch {
+            try {
+                val info = GitHubUpdates.latest(UPDATE_REPO)
+                val newer = Versions.isNewer(info.version, BuildConfig.VERSION_NAME)
+                _state.update {
+                    it.copy(
+                        update = it.update.copy(
+                            checking = false,
+                            checked = true,
+                            available = if (newer) info else null,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.update {
+                    it.copy(
+                        update = it.update.copy(
+                            checking = false,
+                            checked = true,
+                            error = e.message ?: str(R.string.update_error_short),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Download the available APK and verify its published checksum. */
+    fun downloadUpdate() {
+        val info = _state.value.update.available ?: return
+        if (_state.value.update.downloading) return
+        _state.update {
+            it.copy(
+                update = it.update.copy(
+                    downloading = true,
+                    ready = false,
+                    progress = null,
+                    error = null,
+                ),
+            )
+        }
+        netScope.launch {
+            try {
+                val target = File(context.cacheDir, "updates/atv-remote-${info.version}.apk")
+                val file = GitHubUpdates.download(info, target) { progress ->
+                    _state.update { it.copy(update = it.update.copy(progress = progress)) }
+                }
+                updateFile = file
+                _state.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloading = false,
+                            progress = 1f,
+                            ready = true,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloading = false,
+                            progress = null,
+                            error = e.message ?: str(R.string.update_error_short),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Hand the APK to the system installer. Android requires the user to allow
+     * installs from this app once; when that permission is missing, the system
+     * settings screen is opened instead of failing silently.
+     */
+    fun installUpdate() {
+        val file = updateFile ?: return
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            _state.update { it.copy(notice = str(R.string.update_allow_install)) }
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.updates",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+        }.onFailure { e ->
+            _state.update {
+                it.copy(error = e.message ?: str(R.string.update_install_failed))
+            }
+        }
+    }
+
     // ------------------------------------------------------------- messages
 
     fun dismissError() = _state.update { it.copy(error = null) }
@@ -1373,6 +1519,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().getString(id, *args)
 
     private companion object {
+        const val UPDATE_REPO = "heNch1g/atv_remote_android"
         const val KEY_PAD_MODE = "pad-mode"
         const val KEY_VOLUME_CONTROLS = "volume-controls"
         const val KEY_SWIPE_GUARD = "swipe-guard"

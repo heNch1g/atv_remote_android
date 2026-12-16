@@ -102,7 +102,6 @@ import com.example.appletvremote.UiState
 import com.example.appletvremote.UpdateState
 import com.example.appletvremote.positionNow
 import com.example.appletvremote.protocol.companion.Button as RemoteButton
-import com.example.appletvremote.protocol.companion.TouchPhase
 import com.example.appletvremote.protocol.discovery.AppleTvDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -129,9 +128,8 @@ fun RemoteScreen(
     onDismissError: () -> Unit,
     onDismissNotice: () -> Unit,
     onSetPadMode: (PadMode) -> Unit,
-    onTouch: (Int, Int, TouchPhase) -> Unit,
+    onSwipeStep: (RemoteButton) -> Unit,
     onSetVolumeControls: (Boolean) -> Unit,
-    onSetSwipeGuard: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetPlayerBackground: (Boolean) -> Unit,
     onPairPlayer: () -> Unit,
@@ -248,8 +246,7 @@ fun RemoteScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(padHeight),
-                        swipeGuard = state.swipeGuard,
-                        onTouch = onTouch,
+                        onSwipeStep = onSwipeStep,
                         onSelect = onSelect,
                         onHoldSelect = onHoldSelect,
                     )
@@ -397,13 +394,6 @@ fun RemoteScreen(
                     SettingThemeRow(
                         theme = state.themeMode,
                         onTheme = onSetThemeMode,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    SettingSwitchRow(
-                        title = stringResource(R.string.setting_swipe_guard),
-                        subtitle = stringResource(R.string.setting_swipe_guard_hint),
-                        checked = state.swipeGuard,
-                        onCheckedChange = onSetSwipeGuard,
                     )
                     Spacer(Modifier.height(16.dp))
                     SettingSwitchRow(

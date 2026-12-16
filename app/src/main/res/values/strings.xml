@@ -51,8 +51,6 @@
     <!-- Settings -->
     <string name="settings">Настройки</string>
     <string name="settings_title">Настройки пульта</string>
-    <string name="setting_swipe_guard">Фильтр дрожания тачпада</string>
-    <string name="setting_swipe_guard_hint">Игнорировать мелкие случайные движения пальца. Уверенный свайп проходит без задержки, а смена направления срабатывает сразу.</string>
     <string name="setting_theme">Тема</string>
     <string name="setting_theme_hint">Как в системе, всегда тёмная или всегда светлая.</string>
     <string name="theme_auto">Авто</string>

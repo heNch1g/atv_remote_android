@@ -1,6 +1,7 @@
 package com.example.appletvremote
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -19,7 +20,6 @@ import com.example.appletvremote.protocol.companion.Button
 import com.example.appletvremote.protocol.companion.CompanionClient
 import com.example.appletvremote.protocol.companion.MediaCapabilities
 import com.example.appletvremote.protocol.companion.RtiSession
-import com.example.appletvremote.protocol.companion.TouchPhase
 import com.example.appletvremote.protocol.discovery.AppleTvDevice
 import com.example.appletvremote.protocol.hap.Credentials
 import com.example.appletvremote.protocol.hap.HapException
@@ -85,8 +85,6 @@ data class UiState(
     val padMode: PadMode = PadMode.TOUCHPAD,
     /** Whether the volume bar is shown on the remote. */
     val volumeControls: Boolean = true,
-    /** Whether tiny finger jitter is filtered out of touchpad swipes. */
-    val swipeGuard: Boolean = true,
     /** Palette requested in settings. */
     val themeMode: ThemeMode = ThemeMode.AUTO,
     /**
@@ -181,16 +179,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val uiPrefs = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
 
     /**
-     * Touch samples are queued and written by a single worker: sending them
-     * straight from the gesture callback would block the UI thread on socket
-     * writes, while parallel sends would scramble the swipe path.
+     * Direction steps produced by swipes on the touchpad. They are queued to a
+     * single worker so a fast swipe's presses reach the TV in order and the UI
+     * thread never waits on socket writes.
      */
-    private val touchQueue = Channel<TouchSample>(capacity = Channel.UNLIMITED)
+    private val swipeQueue = Channel<Button>(capacity = Channel.UNLIMITED)
 
     /**
      * Live typing edits, in order. A text field can produce many small changes
      * per second; a single worker keeps them ordered and off the UI thread,
-     * the same way [touchQueue] keeps a swipe path coherent.
+     * the same way [swipeQueue] keeps swipe steps ordered.
      */
     private val textQueue = Channel<QueuedTextEdit>(capacity = Channel.UNLIMITED)
 
@@ -215,7 +213,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val savedMode = uiPrefs.getString(KEY_PAD_MODE, null)
         val padMode = PadMode.entries.firstOrNull { it.name == savedMode } ?: PadMode.TOUCHPAD
         val volumeControls = uiPrefs.getBoolean(KEY_VOLUME_CONTROLS, true)
-        val swipeGuard = uiPrefs.getBoolean(KEY_SWIPE_GUARD, true)
         val savedTheme = uiPrefs.getString(KEY_THEME_MODE, null)
         val themeMode = ThemeMode.entries.firstOrNull { it.name == savedTheme } ?: ThemeMode.AUTO
         val playerBackground = uiPrefs.getBoolean(KEY_PLAYER_BACKGROUND, false)
@@ -228,7 +225,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 padMode = padMode,
                 volumeControls = volumeControls,
-                swipeGuard = swipeGuard,
                 themeMode = themeMode,
                 playerBackground = playerBackground,
                 devices = listOfNotNull(autoTarget),
@@ -244,10 +240,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         netScope.launch {
-            for (sample in touchQueue) {
-                val r = remote ?: continue
-                runCatching { r.touch(sample.x, sample.y, sample.phase) }
-                    .onFailure { if (sample.phase == TouchPhase.RELEASE) reportFailure(it) }
+            for (button in swipeQueue) {
+                // Swipes do not wake a sleeping TV: a failed press is ignored,
+                // just as the old touch samples never took the wake path.
+                runCatching { withRemote { it.press(button) } }
             }
         }
 
@@ -975,12 +971,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(volumeControls = enabled) }
     }
 
-    /** Filter tiny accidental finger movements out of touchpad swipes. */
-    fun setSwipeGuard(enabled: Boolean) {
-        uiPrefs.edit().putBoolean(KEY_SWIPE_GUARD, enabled).apply()
-        _state.update { it.copy(swipeGuard = enabled) }
-    }
-
     /** Choose the palette: follow the system, or force dark / light. */
     fun setThemeMode(mode: ThemeMode) {
         if (_state.value.themeMode == mode) return
@@ -1004,13 +994,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Queue one touch sample from the on-screen pad. Coordinates use the
-     * protocol's 0..1000 space. A dead socket is only reported on release, so
-     * a failed swipe does not spam the screen.
+     * Queue one HID direction step from a touchpad swipe. Steps are fire-and-
+     * forget and do not wake a sleeping TV, so brushing the pad while it is
+     * asleep does not switch it on.
      */
-    fun touch(x: Int, y: Int, phase: TouchPhase) {
+    fun swipeStep(button: Button) {
         if (remote == null) return
-        touchQueue.trySend(TouchSample(x, y, phase))
+        swipeQueue.trySend(button)
     }
 
     fun holdHome() = command { holdHome() }
@@ -1499,6 +1489,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
+                // Some OEM installers only look for the URI grant on ClipData.
+                clipData = ClipData.newRawUri("", uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(intent)
@@ -1522,7 +1514,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         const val UPDATE_REPO = "heNch1g/atv_remote_android"
         const val KEY_PAD_MODE = "pad-mode"
         const val KEY_VOLUME_CONTROLS = "volume-controls"
-        const val KEY_SWIPE_GUARD = "swipe-guard"
         const val KEY_THEME_MODE = "theme-mode"
         const val KEY_PLAYER_BACKGROUND = "player-background"
 
@@ -1550,9 +1541,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 }
-
-/** One queued sample from the touch surface. */
-private data class TouchSample(val x: Int, val y: Int, val phase: TouchPhase)
 
 /** One queued live edit, bound to the text field's RTI session. */
 private data class QueuedTextEdit(val session: RtiSession, val edit: TextEdit)

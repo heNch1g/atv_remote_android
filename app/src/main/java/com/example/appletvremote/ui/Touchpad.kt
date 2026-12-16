@@ -23,34 +23,28 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.appletvremote.R
-import com.example.appletvremote.protocol.companion.TouchPhase
+import com.example.appletvremote.protocol.companion.Button as RemoteButton
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Apple-style touch surface.
  *
  * A tap is a real SELECT press, a long hold opens the contextual menu, and a
- * drag is forwarded as PRESS/HOLD/RELEASE samples.
+ * drag navigates the TV's focus. Navigation deliberately does **not** stream
+ * `_hidT` touch samples: tvOS applies its own inertia to touch streams, which
+ * turned some swipes into a rebound the opposite way. Instead the drag is
+ * reduced to discrete HID direction presses by [TouchpadSteps] — the same
+ * commands the on-screen D-pad sends — so a swipe can only move the focus in
+ * the direction the finger actually travelled, without rebound.
  *
- * Taps are separated from swipes by Android's own touch slop. Everything the
- * finger did before that point is a dead zone and is not forwarded, so the
- * first sample after PRESS is a clean step instead of a velocity spike. The
- * swipe itself is driven by [SwipeTracker], which explains how the roll of a
- * thumb at the very start of a gesture is kept from jerking the focus the
- * wrong way, and how the finger is lifted at an edge so a flick keeps its
- * speed.
- *
- * Every gesture starts at the **centre** of the virtual 0..1000 surface, not
- * under the finger: tvOS reads the movement between samples, and starting near
- * an edge used to make one or two directions impossible. Finger travel is
- * scaled up by [GAIN_UNITS_PER_DP], which gives the pad the physical scale of
- * a real remote: about 26 mm of travel across the whole surface.
+ * Taps are separated from swipes by Android's own touch slop. A step is emitted
+ * every [STEP_DP] of finger travel across the pad; reversing the finger emits
+ * steps the other way after the same travel.
  */
 @Composable
 fun Touchpad(
     modifier: Modifier = Modifier,
-    swipeGuard: Boolean = true,
-    onTouch: (x: Int, y: Int, phase: TouchPhase) -> Unit,
+    onSwipeStep: (RemoteButton) -> Unit,
     onSelect: () -> Unit,
     onHoldSelect: () -> Unit,
 ) {
@@ -71,14 +65,15 @@ fun Touchpad(
                 color = if (pressed) scheme.primary else scheme.outlineVariant,
                 shape = shape,
             )
-            .pointerInput(swipeGuard) {
+            .pointerInput(Unit) {
                 // A tap may drift a little. Android's own touch slop is the
                 // right threshold, with a floor for devices that report a very
                 // small one.
                 val commitPx = viewConfiguration.touchSlop.coerceAtLeast(6.dp.toPx())
-                // 0..1000 units per density-independent pixel of finger travel.
-                val unitsPerPx = GAIN_UNITS_PER_DP / density
-                val minStep = if (swipeGuard) MIN_STEP_UNITS else 0f
+                val stepPx = STEP_DP.dp.toPx()
+                // Stabilises an exact 45-degree drag the way the reference
+                // implementation does; relative to the pad, not the screen.
+                val axisTiePx = minOf(size.width, size.height) * 0.01f
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -86,7 +81,6 @@ fun Touchpad(
                     pressed = true
                     haptics.touchDown()
 
-                    var tracker: SwipeTracker? = null
                     try {
                         var committed: PointerInputChange? = null
                         var tapped = false
@@ -132,7 +126,6 @@ fun Touchpad(
                             return@awaitEachGesture
                         }
 
-                        val start = committed
                         // A short touch is a click, even if the finger drifted
                         // a little below the commit distance. This has to come
                         // before the null check: a tap has no committed sample.
@@ -143,44 +136,33 @@ fun Touchpad(
                         }
                         // The pointer stream ended without a lift (the gesture
                         // was cancelled): there is nothing to click or swipe.
-                        if (start == null) return@awaitEachGesture
+                        val start = committed ?: return@awaitEachGesture
 
-                        // A swipe. The press always lands in the middle of the
-                        // TV's surface; the dead zone before this moment is not
-                        // forwarded.
-                        val swipe = SwipeTracker(
-                            unitsPerPx = unitsPerPx,
-                            armConfirmPx = ARM_CONFIRM_DP.dp.toPx(),
-                            flushCapPx = FLUSH_CAP_DP.dp.toPx(),
-                            flushMinPx = FLUSH_MIN_DP.dp.toPx(),
-                            reverseConfirmPx = REVERSE_CONFIRM_DP.dp.toPx(),
-                            holdIntervalNs = HOLD_INTERVAL_NS,
-                            minStepUnits = minStep,
+                        // A drag. Feed the whole travel since touch-down to the
+                        // step reducer: it starts at the down point, so the
+                        // movement that committed the gesture is already part
+                        // of the first direction step.
+                        val tracker = TouchpadSteps(
+                            stepPx = stepPx,
+                            axisTieEpsilonPx = axisTiePx,
                         )
-                        tracker = swipe
-
+                        tracker.begin(down.position.x, down.position.y)
+                        fun emit(buttons: List<RemoteButton>) {
+                            for (button in buttons) {
+                                haptics.tap()
+                                onSwipeStep(button)
+                            }
+                        }
+                        emit(tracker.move(start.position.x, start.position.y))
                         if (start.changedToUp()) {
-                            // A very quick flick can deliver its whole travel in
-                            // the same event that lifts the finger. This used to
-                            // be turned into a click, which swallowed the swipe;
-                            // it is forwarded as a one-sample swipe instead.
-                            // Starting at the down point is the only way to
-                            // keep the travel the dead zone would eat, and the
-                            // lift proves this was not a tap.
-                            val now = System.nanoTime()
-                            swipe.begin(down.position.x, down.position.y, now)
-                                .let { onTouch(it.x, it.y, it.phase) }
-                            swipe.move(start.position.x, start.position.y, now)
-                                ?.let { onTouch(it.x, it.y, it.phase) }
-                            swipe.end(now).forEach { onTouch(it.x, it.y, it.phase) }
+                            // A very quick flick delivered in the event that
+                            // lifts the finger; its steps have just been sent.
+                            tracker.cancel()
                             return@awaitEachGesture
                         }
-
-                        swipe.begin(start.position.x, start.position.y, System.nanoTime())
-                            .let { onTouch(it.x, it.y, it.phase) }
-                        // The event that crossed the dead zone now belongs to
-                        // the swipe; consuming it keeps a scrolling parent from
-                        // stealing a vertical drag.
+                        // The event that crossed the dead zone belongs to the
+                        // drag now; consuming it keeps a scrolling parent from
+                        // stealing a vertical swipe.
                         start.consume()
 
                         while (true) {
@@ -188,34 +170,12 @@ fun Touchpad(
                                 .changes
                                 .firstOrNull { it.id == down.id }
                                 ?: break
-
-                            val sample = swipe.move(
-                                current.position.x,
-                                current.position.y,
-                                System.nanoTime(),
-                            )
-                            if (sample != null) {
-                                onTouch(sample.x, sample.y, sample.phase)
-                            }
-
+                            emit(tracker.move(current.position.x, current.position.y))
                             if (current.changedToUp()) break
                             current.consume()
                         }
-
-                        // Release where the finger actually stopped. A swipe
-                        // that lifted while the direction was still being
-                        // confirmed also gets its held-back travel here.
-                        swipe.end(System.nanoTime())
-                            .forEach { onTouch(it.x, it.y, it.phase) }
+                        tracker.cancel()
                     } finally {
-                        // The gesture was cancelled mid-swipe: never leave the
-                        // TV with a finger held down.
-                        tracker?.let { swipe ->
-                            if (swipe.isTouching) {
-                                swipe.end(System.nanoTime())
-                                    .forEach { onTouch(it.x, it.y, it.phase) }
-                            }
-                        }
                         pressed = false
                     }
                 }
@@ -234,50 +194,8 @@ fun Touchpad(
 }
 
 /**
- * Virtual units per dp of finger travel. Clicker measured that 1000 units on a
- * real remote correspond to roughly 33 mm of finger travel (about 208 dp), so
- * one screen-independent pixel of travel is worth about five units. Six is a
- * little more generous than that, which keeps a short slow swipe worth a full
- * focus step now that the first few millimetres are held back while the
- * direction is confirmed.
+ * Finger travel for one direction step, in dp. The pad is much smaller than a
+ * real Siri Remote surface; 24 dp (~3.8 mm) makes a normal phone swipe move two
+ * to four focus items while a short flick still moves one.
  */
-private const val GAIN_UNITS_PER_DP = 6f
-
-/**
- * Net travel that settles the direction of a swipe on its own, in dp. This is
- * This is only the dead zone that arms relative tracking. It does not have to
- * outlast the roll any more: confirming a direction sends nothing, so even a
- * roll that arms the wrong way cannot move the focus; the direction lock flips
- * when the real swipe starts.
- */
-private const val ARM_CONFIRM_DP = 32f
-
-/**
- * The largest step forwarded when the touch ends before any relative movement
- * has gone out, in dp. A continuous swipe forwards only movement after the
- * dead zone, so nothing jumps; this cap covers a flick delivered in one sample.
- */
-private const val FLUSH_CAP_DP = 16f
-
-/**
- * Travel that confirms a swipe after the finger has already turned around, and
- * the minimum forwarded at lift. The turn has proved the direction, so waiting
- * for the full [ARM_CONFIRM_DP] would only add lag.
- */
-private const val FLUSH_MIN_DP = 4f
-
-/**
- * Travel against the chosen direction that counts as a real reversal rather
- * than a wobble, in dp.
- */
-private const val REVERSE_CONFIRM_DP = 7f
-
-/**
- * Smoothest movement that is still forwarded when the jitter filter is on.
- * Below this the sample is not dropped, only delayed: the next sample carries
- * the accumulated distance.
- */
-private const val MIN_STEP_UNITS = 4f
-
-/** ~62 samples per second, matching pyatv's TOUCHPAD_DELAY_MS. */
-private const val HOLD_INTERVAL_NS = 16_000_000L
+private const val STEP_DP = 24f

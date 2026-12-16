@@ -106,8 +106,6 @@ dependencies {
 
     // The swipe rules live in a plain class so they can be checked on the JVM.
     testImplementation("junit:junit:4.13.2")
-    // Real org.json for release parsing tests; android.jar only has stubs.
-    testImplementation("org.json:json:20240303")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

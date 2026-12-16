@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.appletvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.9.9"
+        versionCode = 19
+        versionName = "1.0"
     }
 
     signingConfigs {

@@ -186,6 +186,7 @@ private fun AppRoot(vm: RemoteViewModel) {
                 onDismissNotice = vm::dismissNotice,
                 onSetPadMode = vm::setPadMode,
                 onSwipeStep = vm::swipeStep,
+                onSetTouchStep = vm::setTouchStep,
                 onSetVolumeControls = vm::setVolumeControls,
                 onSetThemeMode = vm::setThemeMode,
                 onSetPlayerBackground = vm::setPlayerBackground,

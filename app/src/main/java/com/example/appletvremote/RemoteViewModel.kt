@@ -83,6 +83,8 @@ data class UiState(
     val volumeAvailable: Boolean? = null,
     val volume: Double? = null,
     val padMode: PadMode = PadMode.TOUCHPAD,
+    /** Finger travel per HID direction step on the touchpad, in dp. */
+    val touchStepDp: Float = TouchSensitivity.DEFAULT_STEP_DP,
     /** Whether the volume bar is shown on the remote. */
     val volumeControls: Boolean = true,
     /** Palette requested in settings. */
@@ -213,6 +215,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val savedMode = uiPrefs.getString(KEY_PAD_MODE, null)
         val padMode = PadMode.entries.firstOrNull { it.name == savedMode } ?: PadMode.TOUCHPAD
         val volumeControls = uiPrefs.getBoolean(KEY_VOLUME_CONTROLS, true)
+        val touchStepDp = TouchSensitivity.normalize(
+            uiPrefs.getFloat(KEY_TOUCH_STEP, TouchSensitivity.DEFAULT_STEP_DP),
+        )
         val savedTheme = uiPrefs.getString(KEY_THEME_MODE, null)
         val themeMode = ThemeMode.entries.firstOrNull { it.name == savedTheme } ?: ThemeMode.AUTO
         val playerBackground = uiPrefs.getBoolean(KEY_PLAYER_BACKGROUND, false)
@@ -224,6 +229,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 padMode = padMode,
+                touchStepDp = touchStepDp,
                 volumeControls = volumeControls,
                 themeMode = themeMode,
                 playerBackground = playerBackground,
@@ -965,6 +971,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(padMode = mode) }
     }
 
+    /** Change how far the finger travels per swipe step; smaller is faster. */
+    fun setTouchStep(dp: Float) {
+        val normalized = TouchSensitivity.normalize(dp)
+        if (_state.value.touchStepDp == normalized) return
+        uiPrefs.edit().putFloat(KEY_TOUCH_STEP, normalized).apply()
+        _state.update { it.copy(touchStepDp = normalized) }
+    }
+
     /** Show or hide the volume bar, for setups where network volume does not work. */
     fun setVolumeControls(enabled: Boolean) {
         uiPrefs.edit().putBoolean(KEY_VOLUME_CONTROLS, enabled).apply()
@@ -1514,6 +1528,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         const val UPDATE_REPO = "heNch1g/atv_remote_android"
         const val KEY_PAD_MODE = "pad-mode"
         const val KEY_VOLUME_CONTROLS = "volume-controls"
+        const val KEY_TOUCH_STEP = "touch-step"
         const val KEY_THEME_MODE = "theme-mode"
         const val KEY_PLAYER_BACKGROUND = "player-background"
 

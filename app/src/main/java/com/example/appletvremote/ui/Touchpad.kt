@@ -23,6 +23,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.appletvremote.R
+import com.example.appletvremote.TouchSensitivity
 import com.example.appletvremote.protocol.companion.Button as RemoteButton
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -38,12 +39,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * the direction the finger actually travelled, without rebound.
  *
  * Taps are separated from swipes by Android's own touch slop. A step is emitted
- * every [STEP_DP] of finger travel across the pad; reversing the finger emits
- * steps the other way after the same travel.
+ * every [stepDp] of finger travel across the pad (adjustable in settings,
+ * default 24 dp); reversing the finger emits steps the other way after the
+ * same travel.
  */
 @Composable
 fun Touchpad(
     modifier: Modifier = Modifier,
+    stepDp: Float = TouchSensitivity.DEFAULT_STEP_DP,
     onSwipeStep: (RemoteButton) -> Unit,
     onSelect: () -> Unit,
     onHoldSelect: () -> Unit,
@@ -65,12 +68,14 @@ fun Touchpad(
                 color = if (pressed) scheme.primary else scheme.outlineVariant,
                 shape = shape,
             )
-            .pointerInput(Unit) {
+            // The sensitivity setting is part of the key so a gesture loop
+            // starts with the new step length after the slider moves.
+            .pointerInput(stepDp) {
                 // A tap may drift a little. Android's own touch slop is the
                 // right threshold, with a floor for devices that report a very
                 // small one.
                 val commitPx = viewConfiguration.touchSlop.coerceAtLeast(6.dp.toPx())
-                val stepPx = STEP_DP.dp.toPx()
+                val stepPx = TouchSensitivity.normalize(stepDp).dp.toPx()
                 // Stabilises an exact 45-degree drag the way the reference
                 // implementation does; relative to the pad, not the screen.
                 val axisTiePx = minOf(size.width, size.height) * 0.01f
@@ -192,10 +197,3 @@ fun Touchpad(
         )
     }
 }
-
-/**
- * Finger travel for one direction step, in dp. The pad is much smaller than a
- * real Siri Remote surface; 24 dp (~3.8 mm) makes a normal phone swipe move two
- * to four focus items while a short flick still moves one.
- */
-private const val STEP_DP = 24f

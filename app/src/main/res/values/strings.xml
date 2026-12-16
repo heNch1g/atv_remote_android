@@ -65,6 +65,9 @@
     <string name="setting_player_working">Подключение…</string>
     <string name="setting_player_background">Плеер в фоне</string>
     <string name="setting_player_background_hint">Держать связь с Apple TV, когда приложение свёрнуто: карточка появится, как только на приставке начнётся воспроизведение. Расходует батарею.</string>
+    <string name="setting_touchpad_sensitivity">Чувствительность тачпада</string>
+    <string name="setting_touchpad_sensitivity_value">Шаг: %1$d dp</string>
+    <string name="setting_touchpad_sensitivity_hint">Меньше шаг — чувствительнее свайп. 16 dp ≈ 2,5 мм, 24 dp ≈ 3,8 мм, 40 dp ≈ 6,4 мм движения пальца на один шаг фокуса.</string>
     <string name="setting_updates">Обновления</string>
     <string name="update_installed">Установлено: %1$s</string>
     <string name="update_check">Проверить обновления</string>

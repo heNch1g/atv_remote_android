@@ -63,6 +63,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -98,6 +99,7 @@ import com.example.appletvremote.BuildConfig
 import com.example.appletvremote.PadMode
 import com.example.appletvremote.R
 import com.example.appletvremote.ThemeMode
+import com.example.appletvremote.TouchSensitivity
 import com.example.appletvremote.UiState
 import com.example.appletvremote.UpdateState
 import com.example.appletvremote.positionNow
@@ -106,6 +108,7 @@ import com.example.appletvremote.protocol.discovery.AppleTvDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun RemoteScreen(
@@ -129,6 +132,7 @@ fun RemoteScreen(
     onDismissNotice: () -> Unit,
     onSetPadMode: (PadMode) -> Unit,
     onSwipeStep: (RemoteButton) -> Unit,
+    onSetTouchStep: (Float) -> Unit,
     onSetVolumeControls: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetPlayerBackground: (Boolean) -> Unit,
@@ -246,6 +250,7 @@ fun RemoteScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(padHeight),
+                        stepDp = state.touchStepDp,
                         onSwipeStep = onSwipeStep,
                         onSelect = onSelect,
                         onHoldSelect = onHoldSelect,
@@ -394,6 +399,11 @@ fun RemoteScreen(
                     SettingThemeRow(
                         theme = state.themeMode,
                         onTheme = onSetThemeMode,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    SettingTouchStepRow(
+                        stepDp = state.touchStepDp,
+                        onStep = onSetTouchStep,
                     )
                     Spacer(Modifier.height(16.dp))
                     SettingSwitchRow(
@@ -607,6 +617,47 @@ private fun UpdateSection(
                 Text(stringResource(R.string.update_check))
             }
         }
+    }
+}
+
+/**
+ * Touchpad sensitivity: how far the finger travels before one HID direction
+ * step is sent. The slider is on a 4 dp grid from 16 to 40 dp; the value is
+ * saved between launches by the view model.
+ */
+@Composable
+private fun SettingTouchStepRow(
+    stepDp: Float,
+    onStep: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.setting_touchpad_sensitivity),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stringResource(
+                    R.string.setting_touchpad_sensitivity_value,
+                    stepDp.roundToInt(),
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Text(
+            text = stringResource(R.string.setting_touchpad_sensitivity_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Slider(
+            value = stepDp,
+            onValueChange = onStep,
+            valueRange = TouchSensitivity.MIN_STEP_DP..TouchSensitivity.MAX_STEP_DP,
+            steps = TouchSensitivity.SLIDER_STEPS,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

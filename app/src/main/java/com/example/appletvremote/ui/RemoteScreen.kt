@@ -651,13 +651,34 @@ private fun SettingTouchStepRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // The slider runs from "less sensitive" on the left to "more
+        // sensitive" on the right, which is the opposite of the step value:
+        // a smaller step means a faster pad.
+        val inverted = TouchSensitivity.MIN_STEP_DP + TouchSensitivity.MAX_STEP_DP - stepDp
         Slider(
-            value = stepDp,
-            onValueChange = onStep,
+            value = inverted,
+            onValueChange = { value ->
+                onStep(TouchSensitivity.MIN_STEP_DP + TouchSensitivity.MAX_STEP_DP - value)
+            },
             valueRange = TouchSensitivity.MIN_STEP_DP..TouchSensitivity.MAX_STEP_DP,
             steps = TouchSensitivity.SLIDER_STEPS,
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.setting_touchpad_sensitivity_slower),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = stringResource(R.string.setting_touchpad_sensitivity_faster),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

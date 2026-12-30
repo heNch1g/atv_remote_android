@@ -13,11 +13,11 @@ import kotlin.math.roundToInt
 object TouchSensitivity {
 
     const val MIN_STEP_DP = 8f
-    const val MAX_STEP_DP = 40f
+    const val MAX_STEP_DP = 64f
     const val STEP_INCREMENT_DP = 4f
     const val DEFAULT_STEP_DP = 24f
 
-    /** Slider positions between the endpoints; 8..40 in 4 dp steps is 9 values. */
+    /** Slider positions between the endpoints; 8..64 in 4 dp steps is 15 values. */
     const val SLIDER_STEPS =
         ((MAX_STEP_DP - MIN_STEP_DP) / STEP_INCREMENT_DP).toInt() - 1
 

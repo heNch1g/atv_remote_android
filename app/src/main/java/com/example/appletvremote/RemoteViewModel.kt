@@ -1528,7 +1528,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         const val UPDATE_REPO = "heNch1g/atv_remote_android"
         const val KEY_PAD_MODE = "pad-mode"
         const val KEY_VOLUME_CONTROLS = "volume-controls"
-        const val KEY_TOUCH_STEP = "touch-step"
+        const val KEY_TOUCH_STEP = "touch-step-v2"
         const val KEY_THEME_MODE = "theme-mode"
         const val KEY_PLAYER_BACKGROUND = "player-background"
 
